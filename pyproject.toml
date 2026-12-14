@@ -1,0 +1,4 @@
+[project]
+name = "qajol"
+version = "0.1.0"
+description = "Rational parse checks for image metadata (python, single file, no dependencies)"
