@@ -1,106 +1,65 @@
-# qajol
+# decoh
 
-Use qajol when you want rational parse on image metadata to fail loudly in CI instead of quietly in production.
+Container memory limit diagnostic tool: decoh explains why a process was killed for memory and how close the survivors are to the same fate.
 
-Rational parse checks for image metadata (python, single file, no dependencies)
+## Symptom
 
-## Documentation
+A service restarts with exit code 137 and an empty log. The application never saw an error, because the kernel ended it from outside once the group it belongs to crossed its ceiling.
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
-- [Releases](https://github.com/tahuq/qajol/releases)
-- [Wiki](https://github.com/tahuq/qajol/wiki)
-
-## Quick start
+## Usage
 
 ```sh
-python -m qajol sample.exif
+decoh inspect api
 ```
 
-From code:
-
-```python
-from main import run
-
-code = run(["--stop", "sample.exif"])
-raise SystemExit(code)
+```
+limit            512 MiB
+current          471 MiB
+  heap and stacks   301 MiB
+  file cache        138 MiB  (reclaimable)
+  kernel            32 MiB
+peak             512 MiB
+kills            3 since start, last 14 min ago
+pressure         some 18% over 60s
 ```
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+## Reading it
 
-## The problem
+Current usage includes file cache, which the kernel drops when needed, so a container near its limit is not necessarily in trouble. The anonymous portion, meaning heap and stacks, cannot be discarded without swap. When that alone approaches the ceiling a kill is near.
 
-GPS coordinates in EXIF are rationals in degrees, minutes and seconds. That alone justifies a check. Add the fact that XMP and IPTC can hold conflicting values for the same field.
+The pressure figure is the share of time tasks stalled waiting for memory. Sustained values above ten percent mean the program is already slow before anything dies.
 
-## Setup
+## Runtimes that guess wrong
 
-```sh
-pip install git+https://github.com/tahuq/qajol
-```
+Some language runtimes size their heaps from the whole machine. On a 64 GB host inside a 512 MiB container that goes badly. decoh recognises Java, Node and Go processes, shows the heap ceiling each one chose and suggests the setting that fits: `-XX:MaxRAMPercentage`, `--max-old-space-size` or `GOMEMLIMIT`.
 
-Zero dependencies; requires Python 3.10 or newer.
+## Watching
 
-## Checks
+`decoh watch api --every 5s` appends one line per sample and marks the moment of any kill, with the largest processes in the group just before it. Leave it running while you reproduce the load.
 
-- EXIF orientation means stored pixels may be rotated relative to display.
-- EXIF date-times have no time zone unless the offset tags are present.
-- Metadata can leak location and device details when images are shared.
-- Resizing tools often drop metadata silently.
+## Install
 
-## Command-line options
+A static binary built with `go build`. It reads the control group files under `/sys/fs/cgroup`, version two, and needs to run on the host or with that tree mounted.
+
+## Options
 
 | Option | Effect |
 |---|---|
-| `--apply` | write fixes to a new file |
-| `--no-output` | only the exit status matters |
-| `--from-stdin` | take input on standard input |
-| `--json` | emit a JSON array of findings |
-| `--stop` | halt after the first failing check |
+| `--csv` | samples suitable for plotting |
+| `--all` | table of every group on the host, closest to limit first |
+| `--alert 90` | exit 1 when anonymous memory passes this percentage |
+| `--top 5` | processes to list per group |
 
-## Not supported
+## Exit status
 
-Pathological inputs may be slow; correctness wins.
+0 healthy, 1 above the alert level or kills recorded, 2 group not found.
 
-## Common questions
+## Limits
 
-**Why not a full framework?**
-This is meant to be dropped into a script without adding a dependency tree.
+History starts when the group was created; a replaced container takes its counters with it, so capture them from the host or ship samples somewhere durable. Memory on a graphics card is not accounted here. Kills triggered because the whole machine ran out, not your container, look similar from inside, and decoh says which of the two it was by checking the host log when permitted.
 
-**Large inputs?**
-It reads tags incrementally, so memory use stays low.
+Raising the limit is a fine first response and a poor final one. If usage climbs steadily under constant load, you have a leak and more room only delays it.
 
-**CI friendly?**
-Yes; exit status plus optional JSON.
+## Choosing a limit
 
-**Same input, same output?**
-Yes, byte for byte.
-
-
-## Reporting issues
-
-Pull requests should add a test that fails before the fix.
-
-## Reference
-
-GPS coordinates in EXIF are rationals in degrees, minutes and seconds. XMP and IPTC can hold conflicting values for the same field. EXIF orientation means stored pixels may be rotated relative to display. EXIF date-times have no time zone unless the offset tags are present. Metadata can leak location and device details when images are shared. Resizing tools often drop metadata silently.
-
-## Example run
-
-```
-[WARN] qajol tag=1 GPS coordinates in EXIF are rationals in degrees, minutes an
-[OK] qajol tag=2 XMP and IPTC can hold conflicting values for the same field
-[WARN] qajol tag=3 EXIF orientation means stored pixels may be rotated relative
-[OK] qajol tag=4 EXIF date-times have no time zone unless the offset tags are
-```
-
-## How it is tested
-
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
-
-## Principles
-
-Fails closed; options open it up. Unclear input is flagged rather than interpreted. Results on stdout, errors on stderr.
-
-## Releases
-
-- No release yet.
+Measure under realistic load for at least one full cycle of your traffic, take the highest anonymous figure and add a margin of about a third. Batch jobs need the peak of their largest input, so feed them that input deliberately. Setting requests and limits far above need wastes capacity, while setting them at the average guarantees a restart on the first busy afternoon.
